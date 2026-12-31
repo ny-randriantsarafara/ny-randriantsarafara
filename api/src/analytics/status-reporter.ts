@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { AnalyticsEnvironment, AnalyticsStatusRecord } from '@portfolio/cms-schema';
-import type { TelemetryCollector } from './collector.ts';
+import type { CollectorSnapshot, TelemetryCollector } from './collector.ts';
+
+const IDLE_HEARTBEAT_MILLISECONDS = 5 * 60_000;
 
 export function createAnalyticsStatusReporter(options: {
   directusUrl: string;
@@ -15,13 +18,27 @@ export function createAnalyticsStatusReporter(options: {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   let created = false;
   let pending: Promise<void> | null = null;
-  async function write() {
+  let lastPublished: { state: CollectorSnapshot; at: number } | null = null;
+
+  async function write(force: boolean) {
     const state = options.collector.snapshot();
+    const now = options.clock?.() ?? new Date();
+    const at = now.getTime();
+    if (
+      !force &&
+      lastPublished !== null &&
+      at >= lastPublished.at &&
+      at - lastPublished.at < IDLE_HEARTBEAT_MILLISECONDS &&
+      isDeepStrictEqual(state, lastPublished.state)
+    ) {
+      return;
+    }
+
     const row: AnalyticsStatusRecord = {
       id,
       component: 'api-collector',
       environment: options.environment,
-      last_refresh_at: (options.clock?.() ?? new Date()).toISOString(),
+      last_refresh_at: now.toISOString(),
       last_success_at: state.lastSuccessAt,
       last_failure_at: state.lastFailureAt,
       pending: state.pending,
@@ -47,6 +64,7 @@ export function createAnalyticsStatusReporter(options: {
         );
         if (response.ok) {
           created = true;
+          lastPublished = { state, at };
           return;
         }
         const payload: unknown = await response.json();
@@ -57,15 +75,23 @@ export function createAnalyticsStatusReporter(options: {
     }
     options.log('Analytics health write failed (3 attempts).');
   }
+
+  function send(force: boolean): Promise<void> {
+    if (pending !== null) return pending;
+    pending = Promise.resolve()
+      .then(() => write(force))
+      .finally(() => {
+        pending = null;
+      });
+    return pending;
+  }
+
   return {
-    publish(): Promise<void> {
-      if (pending !== null) return pending;
-      pending = Promise.resolve()
-        .then(write)
-        .finally(() => {
-          pending = null;
-        });
-      return pending;
+    publish: () => send(false),
+    async flush(): Promise<void> {
+      // A running check may have sampled the collector before its last writes finished.
+      if (pending !== null) await pending;
+      await send(true);
     },
   };
 }
