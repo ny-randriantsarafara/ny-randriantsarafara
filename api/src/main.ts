@@ -227,7 +227,7 @@ function main(): void {
     clearInterval(heartbeat);
     void closeAndExit(servers, log, async () => {
       await collector.shutdown();
-      await statusReporter.publish();
+      await statusReporter.flush();
     });
   };
   process.once('SIGINT', shutdown);

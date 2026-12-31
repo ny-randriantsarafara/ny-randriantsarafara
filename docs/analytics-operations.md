@@ -65,9 +65,13 @@ The analytics extension registers a Directus hook:
 - **Schedule:** every 15 minutes (`*/15 * * * *`).
 - **Rollup:** when `shouldRunRollup(reference)` is true, backfills `daily_stats` from the day after the latest rollup through **yesterday** (Paris), per environment. With no rollup yet, it starts at the Paris day of the earliest `received_at`, so the first run after the storage migration summarizes the whole retained history. The latest day is summarized again on each run until a newer day exists.
 - **Retention:** when `shouldRunRetention(reference)` is true **and** rollup succeeded in the same run, purges detailed telemetry before the 13-month Paris cutoff and deletes related revision rows.
-- **Status:** the `analytics_status` singleton stores job outcomes; the Overview **Diagnostic metrics** panel reads its `environment`, `analytics_version`, `last_refresh_at`, `last_success_at`, `last_failure_at` and `progress_details` fields (rollup day lists and retention cutoffs appear in **Job progress** when jobs have run).
+- **Job status:** the `rollup` row in `analytics_status` stores job outcomes; the Overview **Diagnostic metrics** panel reads its `environment`, `analytics_version`, `last_refresh_at`, `last_success_at`, `last_failure_at` and `progress_details` fields (rollup day lists and retention cutoffs appear in **Job progress** when jobs have run).
 
 There is no separate operator command in production beyond deploying the extension and keeping Directus running. For a manual catch-up after an outage, run `runAnalyticsJobs` against the instance database with the same config the hook uses (integration tests in `cms/extensions/analytics/src/query/jobs.test.ts` document the contract).
+
+## API collector health
+
+Each API process writes its own `api-collector` row in `analytics_status` at startup. It checks the counters every 30 seconds. A change, including a failed or dropped write, is sent at the next check. Unchanged counters refresh only every five minutes. A failed request does not reset that interval. On a clean shutdown the API waits for pending writes and sends the final counters. This does not change how often visitor events are collected.
 
 ## Local setup
 
